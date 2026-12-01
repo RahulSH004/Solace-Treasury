@@ -1,0 +1,9 @@
+# Blockchain workflow and transaction safety
+
+[Anchor configuration](../solana_agent_treasury/Anchor.toml) and the [browser provider](../treasury-manager/app/providers.tsx) target devnet. The initialization component uses `NEXT_PUBLIC_PROGRAM_ID` for PDA derivation and the [IDL](../treasury-manager/app/lib/idl.json) for the program instance. Check both against the [Rust declaration](../solana_agent_treasury/programs/solana_agent_treasury/src/lib.rs) and target cluster.
+
+1. [Initialize](../treasury-manager/app/(app)/team/components/InitializeTreasury.tsx) derives the PDA from `treasury`, the admin public key, and repository name bytes. The program enforces a 32-byte name limit. The browser signs `create_team` and separately persists the PDA.
+2. [Deposit](../treasury-manager/app/(app)/team/components/DepositSol.tsx) sends `deposit_funds` through an admin signer. The program updates its tracked balance. Raw PDA lamports in the dashboard can include rent or lamports outside that tracked balance.
+3. [Execute](../treasury-manager/app/(app)/transactions/components/ExecuteTransfer.tsx) uses the signed `execute_transfer` instruction and then patches the database. The program enforces signer, PDA, stored admin, balance, and rent constraints. The status API does not verify receipts. Dashboard approval changes the row to `APPROVED`, while the transactions page displays its execution control for `PENDING` rows.
+
+For any actual financial transaction, present the cluster, program, signer, treasury PDA, recipient, exact lamports, and expected effects to the human. Obtain approval as required by [AGENTS.md](../AGENTS.md). After an uncertain send, first check the existing signature and reconcile the outcome before requesting approval for a retry. Keep local simulations and tests isolated as described in [testing](testing.md).
