@@ -11,4 +11,5 @@
 export type * from './models/Team'
 export type * from './models/Member'
 export type * from './models/Transaction'
+export type * from './models/User'
 export type * from './commonInputTypes'

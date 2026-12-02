@@ -58,3 +58,10 @@ enum TransactionStatus {
   CONFIRMED
   FAILED
 }
+
+model User {
+  id             String @id @default(cuid())
+  githubId       String @unique
+  githubLogin    String
+  sessionVersion Int    @default(0)
+}

@@ -1,17 +1,14 @@
 'use client'
 
 import { useWallet } from '@solana/wallet-adapter-react'
-import { useSession, signIn } from 'next-auth/react'
 import { useCallback, useEffect, useState } from 'react'
 import { Users } from 'lucide-react'
-import { FaGithub } from "react-icons/fa";
 import { CreateTeamForm } from './components/CreateTeamForm'
 import { TeamInfo } from './components/TeamInfo'
 import { MembersList } from './components/MembersList'
 
 export default function TeamPage() {
   const { publicKey } = useWallet()
-  const { data: session } = useSession()
   const adminWallet = publicKey?.toString() ?? ''
 
   const [team, setTeam] = useState<any>(null)
@@ -42,26 +39,6 @@ export default function TeamPage() {
 
   useEffect(() => { fetchData() }, [fetchData])
 
-  // Auto-save GitHub OAuth token to DB when user connects GitHub.
-  // This fires whenever session.accessToken becomes available and the team
-  // doesn't already have a stored token — so the user never needs to enter
-  // a PAT manually after connecting via OAuth.
-  useEffect(() => {
-    if (!adminWallet || !team || !session?.accessToken) return
-    if (team.githubConnected) return // Already saved, skip
-
-    fetch('/api/teams', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ adminWallet })
-    })
-      .then(res => {
-        if (res.ok) fetchData() // Refresh so githubConnected flips to true
-      })
-      .catch(() => {}) // Fail silently — user can still use PAT fallback
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.accessToken, team?.githubConnected, adminWallet])
-
   if (loading) return (
     <div className="flex items-center justify-center h-64">
       <div className="flex flex-col items-center gap-3">
@@ -86,10 +63,7 @@ export default function TeamPage() {
           <p className="text-sm text-gray-500 dark:text-gray-400">Create your team to get started.</p>
         </div>
       </div>
-      <CreateTeamForm
-        adminWallet={adminWallet}
-        onTeamCreated={fetchData}
-      />
+      <CreateTeamForm />
     </div>
   )
 
@@ -106,22 +80,6 @@ export default function TeamPage() {
             <p className="text-sm text-gray-500 dark:text-gray-400">Manage members and treasury.</p>
           </div>
         </div>
-
-        {/* GitHub connection status */}
-        {!session?.accessToken ? (
-          <button
-            onClick={() => signIn('github')}
-            className="flex items-center gap-2 text-sm bg-gray-900 dark:bg-white/10 text-white px-4 py-2 rounded-lg hover:bg-gray-800 dark:hover:bg-white/15 transition-colors border border-gray-700 dark:border-white/10"
-          >
-            <FaGithub size={15} />
-            Connect GitHub
-          </button>
-        ) : (
-          <div className="flex items-center gap-2 text-sm text-green-600 dark:text-green-400 bg-green-50 dark:bg-green-950/30 border border-green-200 dark:border-green-800/50 px-3 py-1.5 rounded-lg">
-            <div className="w-1.5 h-1.5 bg-green-500 rounded-full" />
-            GitHub Connected
-          </div>
-        )}
       </div>
 
       <TeamInfo
@@ -133,7 +91,6 @@ export default function TeamPage() {
         onInitialized={(pda) => {
           setTeam((prev: any) => ({ ...prev, treasuryPda: pda }))
         }}
-        onTokenSaved={fetchData}
       />
       <MembersList
         members={members}

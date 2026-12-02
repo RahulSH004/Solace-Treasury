@@ -32,3 +32,8 @@ export type Member = Prisma.MemberModel
  * 
  */
 export type Transaction = Prisma.TransactionModel
+/**
+ * Model User
+ * 
+ */
+export type User = Prisma.UserModel

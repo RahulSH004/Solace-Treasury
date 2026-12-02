@@ -1,7 +1,5 @@
 import { NextResponse, NextRequest } from 'next/server'
-import { createTeam, getTeamByAdminWallet, updateTreasuryPda, updateTeam } from '@/app/lib/db/team'
-import { authOptions } from '../auth/[...nextauth]/route'
-import { getServerSession } from 'next-auth'
+import { createTeam, getTeamByAdminWallet, updateTreasuryPda } from '@/app/lib/db/team'
 
 //called when admin/founder connect the wallet and create their team
 export async function POST(req: NextRequest) {
@@ -84,9 +82,13 @@ export async function PUT(req: NextRequest) {
             )
         }
 
-        if (!treasuryPda && !githubAccessToken) {
+        if (githubAccessToken !== undefined) {
+            return NextResponse.json({ error: 'Repository credential updates are unavailable' }, { status: 400 })
+        }
+
+        if (!treasuryPda) {
             return NextResponse.json(
-                { error: 'treasuryPda or githubAccessToken is required' },
+                { error: 'treasuryPda is required' },
                 { status: 400 }
             )
         }
@@ -99,15 +101,7 @@ export async function PUT(req: NextRequest) {
             )
         }
 
-        if (githubAccessToken && typeof githubAccessToken !== 'string') {
-            return NextResponse.json({ error: 'Invalid githubAccessToken' }, { status: 400 })
-        }
-
-        const updated = treasuryPda
-            ? await updateTreasuryPda(adminWallet, treasuryPda)
-            : await updateTeam(adminWallet, {
-                githubAccessToken: githubAccessToken.trim()
-              })
+        const updated = await updateTreasuryPda(adminWallet, treasuryPda)
 
         const { githubAccessToken: storedToken, ...safe } = updated
         return NextResponse.json(
@@ -117,32 +111,6 @@ export async function PUT(req: NextRequest) {
 
     } catch (err) {
         console.error('[PUT /api/teams]', err)
-        return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
-    }
-}
-
-export async function PATCH(req: NextRequest) {
-    try {
-        const session = await getServerSession(authOptions)
-        if (!session?.accessToken) {
-            return NextResponse.json({ error: 'GitHub not connected' }, { status: 401 })
-        }
-        const { adminWallet } = await req.json()
-        if (!adminWallet) {
-            return NextResponse.json({ error: 'adminWallet required' }, { status: 400 })
-        }
-        const team = await getTeamByAdminWallet(adminWallet)
-        if (!team) {
-            return NextResponse.json({ error: 'Team not found' }, { status: 404 })
-        }
-        const updated = await updateTeam(adminWallet, { githubAccessToken: session.accessToken })
-        const { githubAccessToken, ...safe } = updated
-        return NextResponse.json({
-            ...safe,
-            githubConnected: !!githubAccessToken,
-        })
-    } catch (err) {
-        console.error('[PATCH /api/teams]', err)
         return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
     }
 }

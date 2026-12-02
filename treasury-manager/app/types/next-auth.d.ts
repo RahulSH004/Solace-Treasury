@@ -3,12 +3,14 @@ import 'next-auth/jwt'
 
 declare module 'next-auth' {
   interface Session {
-    accessToken?: string
+    user: { id: string; name: string }
   }
 }
 
 declare module 'next-auth/jwt' {
   interface JWT {
-    accessToken?: string
+    githubLogin?: string
+    sessionVersion?: number
+    absoluteExpiresAt?: number
   }
 }
