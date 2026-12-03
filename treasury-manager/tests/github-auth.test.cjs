@@ -6,11 +6,11 @@ const { once } = require('node:events')
 const { setTimeout: delay } = require('node:timers/promises')
 const { test } = require('node:test')
 const { Client } = require('pg')
-const { decode } = require('next-auth/jwt')
+const { decode, encode } = require('next-auth/jwt')
 
 const digest = value => createHash('sha256').update(value).digest('base64url')
 
-test('Phase 4A GitHub App authentication through the NextAuth HTTP endpoints', { timeout: 45_000 }, async t => {
+test('GitHub App authentication and session security through the NextAuth HTTP endpoints', { timeout: 45_000 }, async t => {
   const database = new URL(process.env.DATABASE_URL)
   assert.equal(database.host, '127.0.0.1:55433')
   assert.equal(database.pathname, '/solace_dev')
@@ -68,14 +68,21 @@ test('Phase 4A GitHub App authentication through the NextAuth HTTP endpoints', {
 
   const appPort = process.env.SOLACE_TEST_PORT ?? '3413'
   assert.match(appPort, /^\d+$/)
-  const origin = 'http://127.0.0.1:' + appPort
+  const transport = 'http://127.0.0.1:' + appPort
+  const secure = process.env.SOLACE_TEST_HTTPS === '1'
+  const origin = secure ? 'https://solace.example.test' : transport
+  const forwarded = { 'x-forwarded-host': new URL(origin).host, 'x-forwarded-proto': secure ? 'https' : 'http' }
+  const cookieName = (secure ? '__Secure-' : '') + 'next-auth.session-token'
   const secret = randomBytes(32).toString('hex')
+  const appEnvironment = { ...process.env }
+  delete appEnvironment.VERCEL
   const app = spawn(process.execPath, [
     '--require', require.resolve('./github-auth-mock.cjs'),
     require.resolve('next/dist/bin/next'), 'start', '--hostname', '127.0.0.1', '--port', appPort,
   ], { env: {
-    ...process.env,
+    ...appEnvironment,
     NEXTAUTH_URL: origin,
+    AUTH_TRUST_HOST: "1",
     NEXTAUTH_SECRET: secret,
     GITHUB_APP_CLIENT_ID: 'phase4a-mock-client',
     GITHUB_APP_CLIENT_SECRET: appSecret,
@@ -92,7 +99,7 @@ test('Phase 4A GitHub App authentication through the NextAuth HTTP endpoints', {
   let ready = false
   for (let attempt = 0; attempt < 100 && app.exitCode === null; attempt++) {
     try {
-      const response = await fetch(origin + '/api/auth/providers', { signal: AbortSignal.timeout(2_000) })
+      const response = await fetch(transport + '/api/auth/providers', { headers: forwarded, signal: AbortSignal.timeout(2_000) })
       if (response.ok && (await response.json()).github?.id === 'github') {
         ready = true
         break
@@ -107,9 +114,9 @@ test('Phase 4A GitHub App authentication through the NextAuth HTTP endpoints', {
     return {
       cookies,
       async request(path, options = {}) {
-        const res = await fetch(origin + path, {
+        const res = await fetch(transport + path, {
           ...options, redirect: 'manual', signal: AbortSignal.timeout(5_000),
-          headers: { ...options.headers, cookie: [...cookies.values()].join('; ') },
+          headers: { ...forwarded, ...options.headers, cookie: [...cookies.values()].join('; ') },
         }).catch(error => {
           throw new Error(`Request failed for ${path.split('?')[0]} (${error.name}). Exchanges: ${exchangeCount}; profiles: ${profileCount}`)
         })
@@ -144,7 +151,21 @@ test('Phase 4A GitHub App authentication through the NextAuth HTTP endpoints', {
   async function finish(flow, params = { code: flow.code, state: flow.state }) {
     const callback = await flow.request(flow.callback + '?' + new URLSearchParams(params))
     await callback.body?.cancel()
-    return (await flow.request('/api/auth/session')).json()
+    const sessionCookie = callback.headers.getSetCookie().find(cookie => cookie.startsWith(cookieName + '='))
+    if (sessionCookie && flow.cookies.has(cookieName)) {
+      assert.match(sessionCookie, /; HttpOnly/i)
+      assert.match(sessionCookie, /; SameSite=Lax/i)
+      assert.match(sessionCookie, /; Path=\/(?:;|$)/i)
+      assert.equal(/; Secure(?:;|$)/i.test(sessionCookie), secure)
+      assert.doesNotMatch(sessionCookie, /; Domain=/i)
+    }
+    return readSession(flow)
+  }
+
+  async function readSession(instance) {
+    const response = await instance.request('/api/auth/session')
+    assert.match(response.headers.get('cache-control'), /no-store/)
+    return response.json()
   }
 
   const concurrent = await Promise.all([
@@ -160,7 +181,7 @@ test('Phase 4A GitHub App authentication through the NextAuth HTTP endpoints', {
   assert.equal(first.user.id, parallel.user.id)
   assert.ok(Math.abs(Date.parse(first.expires) - Date.now() - 8 * 3600_000) < 10_000)
 
-  const sessionCookie = concurrent[0].cookies.get('next-auth.session-token')
+  const sessionCookie = concurrent[0].cookies.get(cookieName)
   assert.ok(sessionCookie)
   const claims = await decode({ secret, token: sessionCookie.split('=')[1] })
   assert.deepEqual(Object.keys(claims).sort(), [
@@ -211,6 +232,83 @@ test('Phase 4A GitHub App authentication through the NextAuth HTTP endpoints', {
     { id: first.user.id, githubId: String(firstId), githubLogin: 'phase4a-renamed', sessionVersion: 0 },
     { id: reused.user.id, githubId: String(secondId), githubLogin: 'phase4a-original', sessionVersion: 0 },
   ])
+  const refreshed = await readSession(concurrent[0])
+  assert.equal(refreshed.expires, first.expires)
+  const rotatedCookie = concurrent[0].cookies.get(cookieName)
+  assert.notEqual(rotatedCookie, sessionCookie)
+  const rotatedClaims = await decode({ secret, token: rotatedCookie.split('=')[1] })
+  assert.equal(rotatedClaims.absoluteExpiresAt, claims.absoluteExpiresAt)
+
+  const { absoluteExpiresAt, ...missingDeadline } = claims
+  for (const token of [
+    missingDeadline,
+    { ...claims, absoluteExpiresAt: Math.floor(Date.now() / 1000) - 1 },
+    { ...claims, absoluteExpiresAt: 'invalid' },
+    { ...claims, sub: 'invalid' },
+    { ...claims, sessionVersion: 1 },
+    { ...claims, sessionVersion: '0' },
+    { ...claims, accessToken: providerToken },
+    { ...claims, sub: 'c' + '0'.repeat(24) },
+    { ...claims, sub: 'c' + '1'.repeat(24) },
+  ]) {
+    const invalid = browser()
+    invalid.cookies.set(cookieName, cookieName + '=' + await encode({ secret, token }))
+    assert.deepEqual(await readSession(invalid), {})
+    assert.equal(invalid.cookies.has(cookieName), false)
+  }
+  const tampered = browser()
+  tampered.cookies.set(cookieName, sessionCookie + '.invalid')
+  assert.deepEqual(await readSession(tampered), {})
+
+  const copied = browser()
+  copied.cookies.set(cookieName, sessionCookie)
+  const failureBrowser = browser()
+  await client.query('UPDATE "User" SET "sessionVersion" = 42 WHERE id = $1', [reused.user.id])
+  failureBrowser.cookies.set(cookieName, cookieName + '=' + await encode({
+    secret, token: { ...claims, sub: reused.user.id, sessionVersion: 42 },
+  }))
+
+  async function signOut(instance, { csrf = true, requestOrigin = origin } = {}) {
+    const token = csrf ? (await (await instance.request('/api/auth/csrf')).json()).csrfToken : 'invalid'
+    return instance.request('/api/auth/signout', {
+      method: 'POST',
+      headers: { Origin: requestOrigin },
+      body: new URLSearchParams({ csrfToken: token, callbackUrl: 'https://external.example/', json: 'true' }),
+    })
+  }
+  const failedLogout = await signOut(failureBrowser)
+  assert.equal(failedLogout.status, 503)
+  assert.match(failedLogout.headers.get('cache-control'), /no-store/)
+  assert.equal(failedLogout.headers.getSetCookie().length, 0)
+  assert.equal((await readSession(failureBrowser)).user.id, reused.user.id)
+
+  const rejectedCsrf = await signOut(copied, { csrf: false })
+  assert.equal(new URL((await rejectedCsrf.json()).url).searchParams.get('csrf'), 'true')
+  assert.equal((await signOut(copied, { requestOrigin: 'https://external.example' })).status, 403)
+  assert.equal((await readSession(copied)).user.id, first.user.id)
+  assert.equal((await browser().request('/api/auth/providers', {
+    headers: { 'x-forwarded-host': 'external.example' },
+  })).status, 400)
+
+  const logoutResponses = await Promise.all(concurrent.map(instance => signOut(instance)))
+  for (const response of logoutResponses) {
+    assert.equal(response.ok, true)
+    assert.equal(new URL((await response.json()).url).origin, origin)
+    assert.match(response.headers.get('cache-control'), /no-store/)
+  }
+  for (const instance of concurrent) assert.equal(instance.cookies.has(cookieName), false)
+  assert.deepEqual(await readSession(copied), {})
+  assert.deepEqual(await readSession(concurrent[1]), {})
+  const { rows } = await client.query('SELECT "sessionVersion" FROM "User" WHERE id = $1', [first.user.id])
+  assert.equal(rows[0].sessionVersion, 1)
+  const fresh = await begin({ id: firstId, login: 'phase4a-renamed' })
+  assert.equal((await finish(fresh)).user.id, first.user.id)
+  const freshClaims = await decode({ secret, token: fresh.cookies.get(cookieName).split('=')[1] })
+  assert.equal(freshClaims.sessionVersion, 1)
+
+  for (const sensitive of [sessionCookie.split('=')[1], rotatedCookie.split('=')[1], 'phase4b_sensitive_database_error']) {
+    assert.equal(logs.includes(sensitive), false, 'Sensitive session data leaked into application logs')
+  }
   assert.equal((await browser().request('/api/auth/signin/github?scope=repo', { method: 'POST' })).status, 400)
   assert.equal((await browser().request('/api/github/repos')).status, 503)
   assert.equal((await browser().request('/api/teams', { method: 'PATCH' })).status, 405)

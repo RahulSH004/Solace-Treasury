@@ -23,5 +23,10 @@ Client.prototype.query = function (config, ...args) {
       config.values?.includes('phase4a-db-failure')) {
     return query.call(this, { ...config, text: 'SELECT phase4a_sensitive_database_error()', values: [] }, ...args)
   }
+  if (typeof config?.text === 'string' && config.text.includes('"public"."User"') &&
+      (config.values?.includes('c' + '1'.repeat(24)) ||
+       (config.text.startsWith('UPDATE') && config.values?.includes(42)))) {
+    return query.call(this, { ...config, text: 'SELECT phase4b_sensitive_database_error()', values: [] }, ...args)
+  }
   return query.call(this, config, ...args)
 }

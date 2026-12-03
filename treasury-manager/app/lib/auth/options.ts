@@ -3,7 +3,25 @@ import type { NextAuthOptions } from 'next-auth'
 import type { OAuthConfig } from 'next-auth/providers/oauth'
 import { prisma } from '@/app/lib/prisma'
 
-const sessionLifetime = 8 * 60 * 60
+import { sessionLifetime, validateSession } from './session'
+
+function configuredOrigin() {
+  const value = process.env.NEXTAUTH_URL
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    if (value !== url.origin && value !== url.origin + '/') return null
+    if (url.protocol === 'https:' ||
+        (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) {
+      return url
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+export const authOrigin = configuredOrigin()
 const clientId = process.env.GITHUB_APP_CLIENT_ID
 const clientSecret = process.env.GITHUB_APP_CLIENT_SECRET
 
@@ -36,6 +54,7 @@ function githubApp(clientId: string, clientSecret: string): OAuthConfig<unknown>
 export const authOptions: NextAuthOptions = {
   providers: clientId && clientSecret ? [githubApp(clientId, clientSecret)] : [],
   secret: process.env.NEXTAUTH_SECRET,
+  useSecureCookies: authOrigin?.protocol === 'https:',
   session: { strategy: 'jwt', maxAge: sessionLifetime },
   logger: {
     error(code) { console.error('[auth]', code) },
@@ -43,6 +62,18 @@ export const authOptions: NextAuthOptions = {
     debug() {},
   },
   callbacks: {
+    redirect({ url }) {
+      if (!authOrigin) return '/'
+      try {
+        const destination = new URL(url, authOrigin)
+        if (destination.origin === authOrigin.origin && !destination.username && !destination.password) {
+          return destination.href
+        }
+      } catch {
+        return authOrigin.origin
+      }
+      return authOrigin.origin
+    },
     async jwt({ token, account, user }) {
       if (account) {
         if (account.provider !== 'github' || !user?.name) {
@@ -61,13 +92,7 @@ export const authOptions: NextAuthOptions = {
           absoluteExpiresAt: Math.floor(Date.now() / 1000) + sessionLifetime,
         }
       }
-      if (!token.sub || typeof token.githubLogin !== 'string' ||
-          !Number.isSafeInteger(token.sessionVersion) ||
-          typeof token.absoluteExpiresAt !== 'number' ||
-          !Number.isSafeInteger(token.absoluteExpiresAt)) {
-        throw new Error('Invalid application session')
-      }
-      return token
+      return validateSession(token)
     },
     async session({ token }) {
       return {
